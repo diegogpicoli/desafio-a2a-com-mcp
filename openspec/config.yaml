@@ -1,0 +1,60 @@
+schema: spec-driven
+
+context: |
+  Language: pt-BR
+  All artifacts must be written in pt-BR.
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+
+  Projeto: "A Ponte: um agente A2A com MCP por dentro" (desafio do MBA, módulo
+  Desenvolvimento de Agentes com IA). O enunciado completo está no README.md do
+  repositório base (upstream/main, commit 263f17e) e é a fonte de verdade dos
+  requisitos. O contrato exato está em exemplos/wire/ e é cobrado por
+  validador/validar.py (36 verificações: 20 MCP + 16 A2A).
+
+  Stack escolhida: Node.js 20+ (ESM), SDK oficial do MCP v2
+  (@modelcontextprotocol/server, revisão 2026-07-28 da spec), A2A v1.0 em
+  JSON-RPC 2.0 sobre HTTP. Versões travadas no package.json. Sem LLM no caminho
+  de execução do agente (decisão por regra, determinística).
+
+  Dois processos separados que conversam por HTTP: servidor-mcp/ (porta 7301,
+  /mcp, Streamable HTTP) e agente/ (porta 7300, /a2a e
+  /.well-known/agent-card.json). O agente traduz protocolo, nunca regra de
+  domínio: conflito, política e alternativas são decisão do servidor MCP.
+
+  Restrições: dados/, validador/ e exemplos/ NUNCA podem ser alterados. Nada de
+  sessão de protocolo. O requestState é opaco para o agente (guardar e ecoar,
+  nunca abrir). A chave de integridade vem de REQUEST_STATE_SECRET, nunca do
+  código. Entregar só o que o desafio pede (além do openspec/).
+
+  Critério de aceite global: o validador passa nas 36 verificações com os dois
+  processos recém-iniciados, mais o "Fluxo do avaliador" (passos 1 a 13) do
+  enunciado. Streaming, autenticação, OpenTelemetry e persistência em disco
+  estão fora de escopo.
+
+rules:
+  proposal:
+    - Sempre declarar o que fica fora de escopo desta mudança e em qual mudança futura entra.
+  tasks:
+    - Incluir uma tarefa final de verificação que mapeie para as verificações do validador e para os passos do fluxo do avaliador cobertos pela mudança.
+
+# Per-artifact rules (optional)
+# Add custom rules for specific artifacts.
+# Example:
+#   rules:
+#     proposal:
+#       - Keep proposals under 500 words
+#       - Always state what is out of scope
+#     tasks:
+#       - Break tasks into chunks of max 2 hours
+
+# Per-operation guidance (optional)
+# Add advisory guidance for how apply and archive work should be conducted.
+# This is separate from artifact rules above.
+# Example:
+#   operations:
+#     apply:
+#       guidance:
+#         - Keep test summaries concise
+#     archive:
+#       guidance:
+#         - Summarize the archive outcome before finishing
