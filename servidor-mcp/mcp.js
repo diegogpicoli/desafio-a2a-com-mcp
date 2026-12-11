@@ -1,5 +1,5 @@
 // Fábrica do McpServer: registra as três tools e o resource da política.
-import { McpServer, ResourceNotFoundError } from '@modelcontextprotocol/server';
+import { McpServer, ResourceNotFoundError, acceptedContent, inputRequired, inputResponse } from '@modelcontextprotocol/server';
 import * as z from 'zod';
 import {
   ERRO_SEM_ALTERNATIVAS,
@@ -12,6 +12,7 @@ import {
   validar,
   versaoPolitica,
 } from './dominio.js';
+import { codec } from './estado.js';
 
 const Sala = z.object({
   id: z.string(),
@@ -25,8 +26,43 @@ const Entrada = { sala: z.string(), inicio: z.string(), fim: z.string() };
 const ok = (sc) => ({ content: [{ type: 'text', text: JSON.stringify(sc) }], structuredContent: sc });
 const erro = (mensagem) => ({ isError: true, content: [{ type: 'text', text: mensagem }] });
 
+const CHAVE_ESCOLHA = 'escolha_de_sala';
+const ESCOLHA = z.object({ sala: z.string() });
+
+// Pausa do MRTR: termina a resposta com a pergunta e sela o pedido inteiro no requestState.
+async function pausar(pedido, alts) {
+  return inputRequired({
+    inputRequests: {
+      [CHAVE_ESCOLHA]: inputRequired.elicit({
+        message: 'A sala pedida esta ocupada nesse intervalo. Escolha uma alternativa.',
+        requestedSchema: {
+          type: 'object',
+          properties: { sala: { type: 'string', title: 'Sala', description: 'Sala alternativa escolhida', enum: alts } },
+          required: ['sala'],
+        },
+      }),
+    },
+    requestState: await codec.mint({ t: 'reservar_sala', ...pedido, alternativas: alts }),
+  });
+}
+
+function reservar(sala, inicio, fim, responsavel) {
+  const r = criarReserva(sala, inicio, fim, responsavel);
+  return ok({ reserva: r.id, reservado: true, sala, inicio, fim, responsavel, politica: versaoPolitica(), motivo: null });
+}
+
+// Pedido novo ou recalculado: reserva se livre, erro se sem alternativas, pausa se há alternativas.
+async function tratar(sala, inicio, fim, responsavel) {
+  const invalido = validar(sala, inicio, fim);
+  if (invalido) return erro(invalido);
+  if (conflitos(sala, inicio, fim).length === 0) return reservar(sala, inicio, fim, responsavel);
+  const alts = alternativas(sala, inicio, fim);
+  if (alts.length === 0) return erro(ERRO_SEM_ALTERNATIVAS);
+  return pausar({ sala, inicio, fim, responsavel }, alts);
+}
+
 export function criarServidorMcp() {
-  const server = new McpServer({ name: 'central-de-salas', version: '1.0.0' });
+  const server = new McpServer({ name: 'central-de-salas', version: '1.0.0' }, { requestState: { verify: codec.verify } });
 
   server.registerTool(
     'listar_salas',
@@ -75,17 +111,30 @@ export function criarServidorMcp() {
         motivo: z.string().nullable().optional(),
       }),
     },
-    async ({ sala, inicio, fim, responsavel }) => {
-      const invalido = validar(sala, inicio, fim);
-      if (invalido) return erro(invalido);
-      if (conflitos(sala, inicio, fim).length === 0) {
-        const r = criarReserva(sala, inicio, fim, responsavel);
-        return ok({ reserva: r.id, reservado: true, sala, inicio, fim, responsavel, politica: versaoPolitica() });
+    async ({ sala, inicio, fim, responsavel }, ctx) => {
+      const estado = ctx.mcpReq.requestState();
+      if (estado === undefined) return tratar(sala, inicio, fim, responsavel);
+
+      // Retry: vale o pedido selado no requestState, nunca os argumentos reenviados.
+      if (estado?.t !== 'reservar_sala') return erro('requestState nao pertence a esta tool');
+      const pedido = { sala: estado.sala, inicio: estado.inicio, fim: estado.fim, responsavel: estado.responsavel };
+      const resposta = inputResponse(ctx.mcpReq.inputResponses, CHAVE_ESCOLHA);
+      if (resposta.kind === 'elicit' && resposta.action !== 'accept') {
+        return ok({
+          reserva: null, reservado: false, sala: null, inicio: null, fim: null,
+          responsavel: null, politica: null, motivo: 'recusado',
+        });
       }
-      if (alternativas(sala, inicio, fim).length === 0) return erro(ERRO_SEM_ALTERNATIVAS);
-      // STUB provisório: o ciclo de MRTR (input_required + requestState) entra na mudança
-      // `mrtr-reserva`, que substitui esta linha. Nunca reserva.
-      return erro('MRTR pendente');
+      const escolha = acceptedContent(ctx.mcpReq.inputResponses, CHAVE_ESCOLHA, ESCOLHA)?.sala;
+      if (escolha === undefined || !estado.alternativas.includes(escolha)) {
+        // Sem resposta ou sala fora do enum selado: pergunta de novo, com o mesmo pedido.
+        return pausar(pedido, estado.alternativas);
+      }
+      if (conflitos(escolha, pedido.inicio, pedido.fim).length === 0) {
+        return reservar(escolha, pedido.inicio, pedido.fim, pedido.responsavel);
+      }
+      // A escolhida ficou ocupada entre a pausa e o retry: recalcula a partir do pedido selado.
+      return tratar(pedido.sala, pedido.inicio, pedido.fim, pedido.responsavel);
     },
   );
 
